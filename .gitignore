@@ -1,0 +1,55 @@
+# Python environments and bytecode
+.venv/
+venv/
+env/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*$py.class
+
+# Local environment and Streamlit secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Logs, temporary files, and editor/OS state
+*.log
+*.out
+*.err
+*.tmp
+*.temp
+*_output.txt
+*.bak*
+*.swp
+*.swo
+*~
+.ipynb_checkpoints/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+Thumbs.db
+.DS_Store
+
+# Local uploads and generated processing output
+uploads/
+dashboard/uploads/
+results/
+
+# Keep source code public; exclude private runtime history and all data by default.
+# The explicitly named demo workbook remains eligible for review before staging.
+data/*
+!data/Surin_Automotive_DRL_Demo_Dataset_550_Rows.xlsx
+
+# Do not upload Excel workbooks except the reviewed demo source above.
+*.xls
+*.xlsx
+!data/Surin_Automotive_DRL_Demo_Dataset_550_Rows.xlsx
+
+# Local runtime diagnostics
+server_stdout.log
+server_stderr.log
+streamlit-out.log
+streamlit-error.log
+surin_*_stdout.log
+surin_*_stderr.log
