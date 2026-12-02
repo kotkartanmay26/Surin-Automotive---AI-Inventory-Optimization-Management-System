@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import streamlit as st
@@ -97,34 +98,36 @@ def build_tracking_records(source_df: pd.DataFrame) -> tuple[pd.DataFrame, dict[
 
 
 def ensure_history_store(path: Path) -> None:
-    if path.exists():
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(
-        columns=[
-            "Order_Line_ID",
-            "Previous_Status",
-            "New_Status",
-            "Updated_At",
-            "Updated_By",
-            "Remarks",
-        ]
-    ).to_csv(path, index=False)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(
+            columns=[
+                "Order_Line_ID", "Previous_Status", "New_Status", "Created_At",
+                "Updated_At", "Event_Timestamp", "Updated_By", "Remarks",
+            ]
+        ).to_csv(path, index=False)
 
 
-def parse_history_timestamps(values: pd.Series) -> pd.Series:
+def format_history_timestamp(value: object) -> str:
+    if pd.isna(value) or not str(value).strip():
+        return ""
     try:
-        return pd.to_datetime(values, errors="coerce", format="mixed")
-    except TypeError:
-        return values.map(lambda value: pd.to_datetime(value, errors="coerce"))
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return str(value)
+    timezone_label = " IST" if parsed.utcoffset() == timedelta(hours=5, minutes=30) else ""
+    return parsed.strftime("%d-%m-%Y %H:%M:%S") + timezone_label
 
 
 def load_history(path: Path) -> pd.DataFrame:
     ensure_history_store(path)
     history = pd.read_csv(path, dtype=str).fillna("")
-    if "Updated_At" not in history.columns:
-        history["Updated_At"] = ""
-    history["Updated_At"] = parse_history_timestamps(history["Updated_At"])
+    for column in ("Created_At", "Updated_At", "Event_Timestamp", "Updated_By"):
+        if column not in history.columns:
+            history[column] = ""
+    # Keep original timestamp text: legacy entries may be timezone-naive while
+    # new entries carry IST. Converting the mixed column would assign a zone to
+    # historical records that never stored one.
     return history.sort_values("Updated_At", ascending=True, na_position="last")
 
 
@@ -140,20 +143,22 @@ def save_status_update(
         raise ValueError("Invalid status selected.")
 
     history = load_history(path)
+    timestamp = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(timespec="seconds")
     update = pd.DataFrame(
         [
             {
                 "Order_Line_ID": order_line_id,
                 "Previous_Status": previous_status or "Not recorded",
                 "New_Status": new_status,
-                "Updated_At": datetime.now().isoformat(timespec="seconds"),
+                "Created_At": timestamp,
+                "Updated_At": timestamp,
+                "Event_Timestamp": timestamp,
                 "Updated_By": updated_by,
                 "Remarks": remarks.strip(),
             }
         ]
     )
     combined = pd.concat([history, update], ignore_index=True)
-    combined["Updated_At"] = parse_history_timestamps(combined["Updated_At"])
     combined.to_csv(path, index=False)
 
 
@@ -290,7 +295,9 @@ def render_status_history(history: pd.DataFrame, order_line_id: str) -> None:
         return
     rows = rows.sort_values("Updated_At", ascending=True, na_position="last")
     st.dataframe(
-        rows[["Order_Line_ID", "Previous_Status", "New_Status", "Updated_At", "Updated_By", "Remarks"]],
+        rows[["Order_Line_ID", "Previous_Status", "New_Status", "Updated_At", "Updated_By", "Remarks"]].assign(
+            Updated_At=lambda view: view["Updated_At"].map(format_history_timestamp)
+        ),
         width="stretch",
         hide_index=True,
         height=260,

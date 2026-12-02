@@ -1,5 +1,10 @@
+import io
 import os
+import re
+import uuid
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
@@ -95,6 +100,29 @@ def inject_styles() -> None:
             .metric-card span { color: #607283; font-size: 0.9rem; font-weight: 750; }
             .metric-card strong { color: #102f49; font-size: 1.9rem; line-height: 1.15; }
             .metric-card small { color: #607283; font-size: 0.84rem; }
+            div[class*="st-key-kpi_card_"] [data-testid="stButton"] button {
+                align-items: flex-start;
+                background: linear-gradient(145deg, #ffffff, #f8fbfd);
+                border: 1px solid #d7e3ec;
+                border-left: 4px solid #1f7ab8;
+                border-radius: 12px;
+                box-shadow: 0 5px 16px rgba(16, 47, 73, 0.06);
+                color: #102f49;
+                display: flex;
+                height: 154px;
+                justify-content: center;
+                padding: 1rem 1.1rem;
+                text-align: left;
+                transition: box-shadow .15s ease, transform .15s ease, border-color .15s ease;
+                white-space: pre-line;
+            }
+            div[class*="st-key-kpi_card_"] [data-testid="stButton"] button:hover {
+                border-color: #1f7ab8;
+                box-shadow: 0 10px 24px rgba(16, 47, 73, 0.13);
+                color: #102f49;
+                transform: translateY(-2px);
+            }
+            div[class*="st-key-kpi_card_"] [data-testid="stButton"] button p { line-height: 1.35; }
             .dashboard-empty {
                 background: #ffffff;
                 border: 1px solid #d8e3ea;
@@ -654,6 +682,12 @@ def render_header(title: str = APP_TITLE, subtitle: str = APP_SUBTITLE) -> None:
     )
 
 
+@st.fragment(run_every="1s")
+def render_live_clock() -> None:
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    st.caption(now.strftime("%d-%m-%Y %H:%M:%S") + " IST")
+
+
 @st.cache_data(show_spinner=False)
 def load_cleaned_data() -> pd.DataFrame:
     uploaded_files = sorted(UPLOAD_DIR.glob("processed_*"), key=lambda path: path.stat().st_mtime, reverse=True) if UPLOAD_DIR.exists() else []
@@ -707,6 +741,204 @@ def metric_card(label: str, value: str, description: str = "") -> None:
     )
 
 
+def dashboard_date_column(df: pd.DataFrame) -> tuple[str | None, bool]:
+    """Return a real date/time field and whether it contains real time values."""
+    for column in ("event_timestamp", "created_at", "updated_at", "Date"):
+        if column not in df.columns:
+            continue
+        parsed = pd.to_datetime(df[column], errors="coerce")
+        if not parsed.notna().any():
+            continue
+        has_time = column != "Date" or bool((parsed.dropna().dt.time != time.min).any())
+        return column, has_time
+    return None, False
+
+
+def filter_dashboard_data(df: pd.DataFrame) -> tuple[pd.DataFrame, str, str | None, bool]:
+    """Apply dashboard-wide filters using only fields present in the source data."""
+    filtered = df.copy()
+    date_column, has_time = dashboard_date_column(filtered)
+    date_mode = "All data"
+    granularity = "Daily"
+    with st.container(border=True):
+        st.markdown("#### Dashboard filters")
+        date_col, gran_col = st.columns([2, 1])
+        with date_col:
+            date_mode = st.selectbox(
+                "Date range", ["All data", "Today", "Last 7 Days", "Last 30 Days", "Last 90 Days", "Custom"],
+                key="dashboard_date_range",
+            )
+        with gran_col:
+            granularity = st.selectbox("Chart interval", ["Daily", "Weekly", "Monthly"], key="dashboard_granularity")
+
+        if date_column:
+            parsed_dates = pd.to_datetime(filtered[date_column], errors="coerce")
+            valid_dates = parsed_dates.dropna()
+            if date_mode != "All data" and not valid_dates.empty:
+                today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+                if date_mode == "Today":
+                    start_date = end_date = today
+                elif date_mode == "Last 7 Days":
+                    start_date, end_date = today - timedelta(days=6), today
+                elif date_mode == "Last 30 Days":
+                    start_date, end_date = today - timedelta(days=29), today
+                elif date_mode == "Last 90 Days":
+                    start_date, end_date = today - timedelta(days=89), today
+                else:
+                    first = valid_dates.min().date()
+                    last = valid_dates.max().date()
+                    chosen_dates = st.date_input(
+                        "Custom date range", value=(first, last), min_value=first, max_value=last,
+                        key="dashboard_custom_dates",
+                    )
+                    if isinstance(chosen_dates, (tuple, list)) and len(chosen_dates) == 2:
+                        start_date, end_date = chosen_dates
+                    elif isinstance(chosen_dates, (tuple, list)) and len(chosen_dates) == 1:
+                        start_date, end_date = chosen_dates[0], chosen_dates[0]
+                    else:
+                        start_date, end_date = first, last
+                mask = parsed_dates.dt.date.between(start_date, end_date)
+                filtered = filtered.loc[mask].copy()
+        elif date_mode != "All data":
+            st.info("Date filters are unavailable because this dataset has no usable date or timestamp column.")
+
+        fields = [
+            ("Customer", ("Customer", "Customer_Name", "Company_Name")),
+            ("Product", ("Product_Name",)),
+            ("Part Number", ("Part_Number", "Part No", "Part_No")),
+            ("Order ID", ("Order_ID", "Order ID", "Order_Number")),
+            ("Department", ("Department",)),
+            ("Manufacturing Stage", ("Manufacturing_Stage", "Manufacturing Stage", "Stage")),
+        ]
+        present = [(label, next((name for name in names if name in filtered.columns), None)) for label, names in fields]
+        present = [(label, column) for label, column in present if column]
+        missing = [label for label, column in fields if not column]
+        if present:
+            filter_columns = st.columns(min(3, len(present)))
+            for index, (label, column) in enumerate(present):
+                values = sorted(filtered[column].dropna().astype(str).unique().tolist())
+                with filter_columns[index % len(filter_columns)]:
+                    selected = st.multiselect(label, values, key=f"dashboard_filter_{column}")
+                if selected:
+                    filtered = filtered[filtered[column].astype(str).isin(selected)]
+        if missing:
+            st.caption("Unavailable in this dataset: " + ", ".join(missing))
+    return filtered, granularity, date_column, has_time
+
+
+def _period_group(frame: pd.DataFrame, date_column: str, value_columns: list[str], agg: str, granularity: str) -> pd.DataFrame:
+    work = frame.copy()
+    work["_chart_date"] = pd.to_datetime(work[date_column], errors="coerce")
+    work = work.dropna(subset=["_chart_date"])
+    if work.empty:
+        return pd.DataFrame(columns=["Date", *value_columns])
+    freq = {"Daily": "D", "Weekly": "W-MON", "Monthly": "MS"}[granularity]
+    grouped = work.groupby(pd.Grouper(key="_chart_date", freq=freq))[value_columns]
+    result = grouped.mean() if agg == "mean" else grouped.sum()
+    return result.dropna(how="all").reset_index().rename(columns={"_chart_date": "Date"})
+
+
+def _dashboard_exports(frame: pd.DataFrame, key: str) -> None:
+    csv_bytes = frame.to_csv(index=False).encode("utf-8-sig")
+    xlsx_buffer = io.BytesIO()
+    with pd.ExcelWriter(xlsx_buffer, engine="openpyxl") as writer:
+        frame.to_excel(writer, index=False, sheet_name="Dashboard Data")
+    csv_col, xlsx_col = st.columns(2)
+    with csv_col:
+        st.download_button("Download CSV", csv_bytes, file_name=f"surin_{key}_data.csv", mime="text/csv", key=f"export_csv_{key}")
+    with xlsx_col:
+        st.download_button("Download Excel", xlsx_buffer.getvalue(), file_name=f"surin_{key}_data.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", key=f"export_xlsx_{key}")
+
+
+def render_kpi_detail(df: pd.DataFrame, key: str, title: str, value: str, granularity: str, date_column: str | None, has_time: bool) -> None:
+    st.markdown("---")
+    header, back = st.columns([5, 1], vertical_alignment="center")
+    with header:
+        st.subheader(f"{title} · Detailed analytics")
+        st.metric("Selected KPI", value)
+    with back:
+        if st.button("← Back to overview", key="kpi_back_overview", use_container_width=True):
+            st.session_state.pop("selected_kpi", None)
+            st.rerun()
+
+    if df.empty:
+        st.info("No records match the selected filters. Choose another date range or filter to view analytics.")
+        return
+
+    value_col = {
+        "Total Orders": "Order_Qty_PCS", "Total Demand": "Demand_PCS",
+        "Current Inventory": "Closing_Stock_PCS", "Average Lead Time": "Lead_Time_Days",
+        "Average Safety Stock": "Safety_Stock_PCS", "Service Level": "Service_Level_Percent",
+        "Total Cost": "Total_Cost",
+    }.get(title)
+    charts = []
+    product_column = "Product_Name" if "Product_Name" in df else None
+
+    if title == "Total Products":
+        if product_column:
+            chart_df = df.groupby(product_column, as_index=False).size().rename(columns={"size": "Records"})
+            charts.append(px.bar(chart_df.nlargest(20, "Records").sort_values("Records"), x="Records", y=product_column, orientation="h", title="Product-wise breakdown", hover_data=["Records"]))
+    elif title in {"Total Orders", "Total Demand", "Service Level"}:
+        if value_col and date_column:
+            agg = "mean" if title == "Service Level" else "sum"
+            chart_df = _period_group(df, date_column, [value_col], agg, granularity)
+            if not chart_df.empty:
+                charts.append(px.line(chart_df, x="Date", y=value_col, markers=True, title=f"{title} · {granularity.lower()}", hover_data={"Date": True, value_col: ":,.2f"}))
+    elif title == "Current Inventory":
+        stock_columns = [column for column in ("Received_Qty_PCS", "Demand_PCS", "Closing_Stock_PCS") if column in df]
+        if stock_columns and date_column:
+            chart_df = _period_group(df, date_column, stock_columns, "sum", granularity)
+            if not chart_df.empty:
+                chart_df = chart_df.rename(columns={"Received_Qty_PCS": "Stock In", "Demand_PCS": "Demand (Stock Out Proxy)", "Closing_Stock_PCS": "Closing Stock"})
+                charts.append(px.line(chart_df, x="Date", y=list(chart_df.columns[1:]), markers=True, title=f"Stock In, Demand (Stock Out Proxy) and Closing Stock · {granularity.lower()}"))
+    elif title == "Average Lead Time":
+        supplier_column = next((column for column in ("Supplier_Name", "Supplier", "Vendor_Name", "Company_Name") if column in df), None)
+        if "Lead_Time_Days" in df and supplier_column:
+            supplier = df.groupby(supplier_column, as_index=False)["Lead_Time_Days"].mean()
+            dimension_label = "supplier" if supplier_column != "Company_Name" else "company (supplier field unavailable)"
+            charts.append(px.bar(supplier, x=supplier_column, y="Lead_Time_Days", title=f"Average lead time by {dimension_label}", hover_data={"Lead_Time_Days": ":.2f"}))
+        if "Lead_Time_Days" in df and date_column:
+            trend = _period_group(df, date_column, ["Lead_Time_Days"], "mean", granularity)
+            if not trend.empty:
+                charts.append(px.line(trend, x="Date", y="Lead_Time_Days", markers=True, title=f"Average lead time · {granularity.lower()}"))
+    elif title == "Average Safety Stock":
+        stock_columns = [column for column in ("Closing_Stock_PCS", "Safety_Stock_PCS") if column in df]
+        if stock_columns and date_column:
+            chart_df = _period_group(df, date_column, stock_columns, "mean", granularity)
+            if not chart_df.empty:
+                chart_df = chart_df.rename(columns={"Closing_Stock_PCS": "Actual Stock", "Safety_Stock_PCS": "Safety Stock"})
+                charts.append(px.line(chart_df, x="Date", y=list(chart_df.columns[1:]), markers=True, title=f"Actual Stock vs Safety Stock · {granularity.lower()}"))
+    elif title == "Stockout Rate":
+        if "Stockout_Qty_PCS" in df and date_column:
+            work = df.copy()
+            work["Stockout Rate (%)"] = pd.to_numeric(work["Stockout_Qty_PCS"], errors="coerce").gt(0).astype(float) * 100
+            chart_df = _period_group(work, date_column, ["Stockout Rate (%)"], "mean", granularity)
+            if not chart_df.empty:
+                charts.append(px.line(chart_df, x="Date", y="Stockout Rate (%)", markers=True, title=f"Stockout rate · {granularity.lower()}"))
+    elif title == "Total Cost":
+        cost_columns = [column for column in ("Holding_Cost", "Ordering_Cost", "Stockout_Cost") if column in df]
+        if cost_columns and date_column:
+            chart_df = _period_group(df, date_column, cost_columns, "sum", granularity)
+            if not chart_df.empty:
+                chart_df = chart_df.rename(columns={"Holding_Cost": "Holding Cost", "Ordering_Cost": "Ordering Cost", "Stockout_Cost": "Stockout Cost"})
+                charts.append(px.bar(chart_df, x="Date", y=list(chart_df.columns[1:]), barmode="stack", title=f"Cost breakdown · {granularity.lower()}"))
+
+    if charts:
+        for chart_index, chart in enumerate(charts):
+            st.plotly_chart(plotly_layout(chart), width="stretch", key=f"kpi_chart_{key}_{chart_index}")
+    else:
+        st.info("Historical chart data is unavailable for this KPI with the selected dataset and filters.")
+
+    detail_columns = [column for column in (date_column, "event_timestamp", "Product_Name", "Order_ID", "Company_Name", "Order_Qty_PCS", "Demand_PCS", "Opening_Stock_PCS", "Received_Qty_PCS", "Closing_Stock_PCS", "Lead_Time_Days", "Safety_Stock_PCS", "Stockout_Qty_PCS", "Service_Level_Percent", "Holding_Cost", "Ordering_Cost", "Stockout_Cost", "Total_Cost") if column and column in df.columns]
+    detail_columns = list(dict.fromkeys(detail_columns))
+    table = df[detail_columns].copy() if detail_columns else df.copy()
+    if date_column and date_column in table and not has_time:
+        table[date_column] = pd.to_datetime(table[date_column], errors="coerce").dt.strftime("%d-%m-%Y")
+    st.markdown("#### Matching records")
+    st.dataframe(table, width="stretch", hide_index=True)
+    _dashboard_exports(table, key)
+
+
 def render_section_heading(title: str, note: str = "") -> None:
     st.subheader(title)
     if note:
@@ -757,7 +989,8 @@ def render_login() -> None:
         st.markdown(
             """
             <div class="login-brand-panel">
-                <h1>Surin Automotive</h1>
+                <h1>SURIN ONE</h1>
+                <p style="font-size:.95rem;font-weight:650;margin-bottom:.7rem;">Surin Automotive Management System</p>
                 <p style="font-size:1.15rem;font-weight:700;margin-bottom:0.7rem;">AI Inventory Optimization</p>
                 <p>Risk-Aware Deep Reinforcement Learning for Dynamic Safety Stock Optimization</p>
                 <div class="login-feature-grid">
@@ -816,7 +1049,7 @@ def render_login() -> None:
 
 
 def render_dashboard(df: pd.DataFrame) -> None:
-    render_header("SURIN ONE · Management Dashboard", "Current operating snapshot from your uploaded inventory dataset.")
+    render_header("SURIN ONE · Management Dashboard", "Live operating snapshot · values follow the selected dashboard filters.")
     with st.container(border=True):
         st.markdown("#### Dataset upload")
         upload_col, action_col = st.columns([4, 1], vertical_alignment="bottom")
@@ -847,12 +1080,49 @@ def render_dashboard(df: pd.DataFrame) -> None:
                     st.error("Dataset validation failed: " + "; ".join(problems))
                 else:
                     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-                    safe_name = Path(dashboard_upload.name).name.replace(" ", "_")
-                    output_path = UPLOAD_DIR / f"processed_{safe_name}"
-                    output_path.write_bytes(dashboard_upload.getvalue())
+                    duplicate_columns = candidate.columns[candidate.columns.duplicated()].tolist()
+                    if duplicate_columns:
+                        st.error("Dataset validation failed: duplicate columns: " + ", ".join(map(str, duplicate_columns)))
+                        return
+                    date_errors = 0
+                    if "Date" in candidate.columns:
+                        candidate["Date"] = pd.to_datetime(candidate["Date"], errors="coerce")
+                        date_errors = int(candidate["Date"].isna().sum())
+                    numeric_rules = {
+                        "Order_Qty_PCS": (0, None), "Demand_PCS": (0, None),
+                        "Closing_Stock_PCS": (0, None), "Lead_Time_Days": (0, None),
+                        "Safety_Stock_PCS": (0, None), "Stockout_Qty_PCS": (0, None),
+                        "Service_Level_Percent": (0, 100), "Total_Cost": (0, None),
+                    }
+                    validation_errors = []
+                    for column, (minimum, maximum) in numeric_rules.items():
+                        if column not in candidate:
+                            continue
+                        values = pd.to_numeric(candidate[column], errors="coerce")
+                        invalid = values.isna() | ~np.isfinite(values) | (values < minimum)
+                        if maximum is not None:
+                            invalid |= values > maximum
+                        if invalid.any():
+                            validation_errors.append(f"{column}: {int(invalid.sum())} invalid")
+                        else:
+                            candidate[column] = values
+                    if date_errors or validation_errors:
+                        problems = ([f"Date: {date_errors} invalid value(s)"] if date_errors else []) + validation_errors
+                        st.error("Dataset validation failed: " + "; ".join(problems))
+                        return
+                    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+                    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(dashboard_upload.name).name).strip("._") or "inventory"
+                    suffix = ".csv" if dashboard_upload.name.lower().endswith(".csv") else ".xlsx"
+                    output_path = UPLOAD_DIR / f"processed_{Path(safe_name).stem}_{uuid.uuid4().hex[:8]}{suffix}"
+                    temporary_path = UPLOAD_DIR / f".{uuid.uuid4().hex}.tmp{suffix}"
+                    if suffix == ".csv":
+                        candidate.to_csv(temporary_path, index=False)
+                    else:
+                        candidate.to_excel(temporary_path, index=False)
+                    temporary_path.replace(output_path)
                     load_cleaned_data.clear()
                     st.session_state["last_uploaded_filename"] = dashboard_upload.name
-                    st.session_state["last_uploaded_at"] = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
+                    st.session_state["last_uploaded_at"] = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%d-%m-%Y %H:%M:%S")
                     st.success(f"{dashboard_upload.name} validated and activated. KPIs are refreshing.")
                     st.rerun()
             except Exception as exc:
@@ -874,32 +1144,47 @@ def render_dashboard(df: pd.DataFrame) -> None:
         st.error("Dataset validation failed. Missing required KPI columns: " + ", ".join(missing))
         return
 
+    df, granularity, date_column, has_time = filter_dashboard_data(df)
+    if df.empty:
+        st.info("No inventory records match the current dashboard filters. Change the date range or selections above.")
+        return
+
     total_orders = get_value(df, "Order_Qty_PCS")
     total_demand = get_value(df, "Demand_PCS")
     current_inventory = get_value(df, "Closing_Stock_PCS", agg="sum")
     avg_lead_time = get_value(df, "Lead_Time_Days", agg="mean")
     avg_safety_stock = get_value(df, "Safety_Stock_PCS", agg="mean")
-    stockout_rate = (df["Stockout_Qty_PCS"].gt(0).mean() * 100) if "Stockout_Qty_PCS" in df else 0
+    stockout_rate = (pd.to_numeric(df["Stockout_Qty_PCS"], errors="coerce").fillna(0).gt(0).mean() * 100) if "Stockout_Qty_PCS" in df else 0
     service_level = get_value(df, "Service_Level_Percent", agg="mean")
     total_cost = get_value(df, "Total_Cost")
 
     metrics = [
-        ("Total Products", number(df["Product_Name"].nunique()) if "Product_Name" in df else "Unavailable", "Distinct product names"),
-        ("Total Orders", number(total_orders), "PCS ordered"),
-        ("Total Demand", number(total_demand), "PCS demanded"),
-        ("Current Inventory", number(current_inventory), "Closing stock"),
-        ("Average Lead Time", f"{avg_lead_time:.2f} days", "Mean supplier delay"),
-        ("Average Safety Stock", number(avg_safety_stock, 2), "Buffer inventory"),
-        ("Stockout Rate", f"{stockout_rate:.2f}%", "Rows with stockout"),
-        ("Service Level", f"{service_level:.2f}%", "Average fulfillment"),
-        ("Total Cost", currency(total_cost), "Holding + ordering + stockout"),
+        ("total_products", "📦", "Total Products", number(df["Product_Name"].nunique()) if "Product_Name" in df else "Unavailable", "Distinct product names"),
+        ("total_orders", "🧾", "Total Orders", number(total_orders), "PCS ordered"),
+        ("total_demand", "📈", "Total Demand", number(total_demand), "PCS demanded"),
+        ("current_inventory", "🏭", "Current Inventory", number(current_inventory), "Closing stock"),
+        ("average_lead_time", "⏱️", "Average Lead Time", f"{avg_lead_time:.2f} days", "Mean supplier delay"),
+        ("average_safety_stock", "🛡️", "Average Safety Stock", number(avg_safety_stock, 2), "Buffer inventory"),
+        ("stockout_rate", "⚠️", "Stockout Rate", f"{stockout_rate:.2f}%", "Rows with stockout"),
+        ("service_level", "✅", "Service Level", f"{service_level:.2f}%", "Average fulfillment"),
+        ("total_cost", "₹", "Total Cost", currency(total_cost), "Holding + ordering + stockout"),
     ]
 
+    st.markdown("#### Management KPIs")
     for row_start in range(0, len(metrics), 3):
-        cols = st.columns(3)
-        for col, (label, value, description) in zip(cols, metrics[row_start : row_start + 3]):
+        cols = st.columns(3, gap="medium")
+        for col, (key, icon, label, value, description) in zip(cols, metrics[row_start : row_start + 3]):
             with col:
-                metric_card(label, value, description)
+                with st.container(key=f"kpi_card_{key}"):
+                    if st.button(f"{icon}  **{label}**\n\n### {value}\n\n{description}  ·  View details", key=f"select_kpi_{key}", use_container_width=True):
+                        st.session_state["selected_kpi"] = key
+                        st.rerun()
+
+    selected_key = st.session_state.get("selected_kpi")
+    selected = next((item for item in metrics if item[0] == selected_key), None)
+    if selected:
+        key, _icon, label, value, _description = selected
+        render_kpi_detail(df, key, label, value, granularity, date_column, has_time)
 
 
 def render_upload() -> None:
@@ -919,7 +1204,7 @@ def render_upload() -> None:
         st.error(f"Unable to read uploaded file: {exc}")
         return
 
-    st.success(f"Uploaded file: {uploaded.name}")
+    st.success(f"Uploaded file: {Path(uploaded.name).name}")
     left, right = st.columns(2)
     left.metric("Rows", f"{len(upload_df):,}")
     right.metric("Columns", f"{len(upload_df.columns):,}")
@@ -936,18 +1221,63 @@ def render_upload() -> None:
     st.dataframe(missing, width="stretch", height=320)
 
     if st.button("Process Dataset", type="primary"):
-        required_columns = {"Product_Name", "Order_Qty_PCS", "Demand_PCS", "Closing_Stock_PCS", "Lead_Time_Days", "Safety_Stock_PCS", "Stockout_Qty_PCS", "Service_Level_Percent", "Total_Cost"}
+        required_columns = {
+            "Date", "Product_Name", "Order_Qty_PCS", "Demand_PCS",
+            "Closing_Stock_PCS", "Lead_Time_Days", "Safety_Stock_PCS",
+            "Stockout_Qty_PCS", "Service_Level_Percent", "Total_Cost",
+        }
         missing_columns = sorted(required_columns.difference(upload_df.columns))
         if missing_columns:
             st.error("Dataset validation failed. Missing required columns: " + ", ".join(missing_columns))
             return
+
+        if upload_df.empty:
+            st.error("Dataset validation failed. The uploaded file has no data rows.")
+            return
+        duplicate_columns = upload_df.columns[upload_df.columns.duplicated()].tolist()
+        if duplicate_columns:
+            st.error("Dataset validation failed. Duplicate column names: " + ", ".join(map(str, duplicate_columns)))
+            return
+
+        candidate = upload_df.copy()
+        candidate["Date"] = pd.to_datetime(candidate["Date"], errors="coerce")
+        invalid_dates = int(candidate["Date"].isna().sum())
+        if invalid_dates:
+            st.error(f"Dataset validation failed. Date contains {invalid_dates} blank or invalid value(s).")
+            return
+
+        numeric_rules = {
+            "Order_Qty_PCS": (0, None), "Demand_PCS": (0, None),
+            "Closing_Stock_PCS": (0, None), "Lead_Time_Days": (0, None),
+            "Safety_Stock_PCS": (0, None), "Stockout_Qty_PCS": (0, None),
+            "Service_Level_Percent": (0, 100), "Total_Cost": (0, None),
+        }
+        validation_errors = []
+        for column, (minimum, maximum) in numeric_rules.items():
+            values = pd.to_numeric(candidate[column], errors="coerce")
+            invalid = values.isna() | ~np.isfinite(values)
+            if minimum is not None:
+                invalid |= values < minimum
+            if maximum is not None:
+                invalid |= values > maximum
+            if invalid.any():
+                validation_errors.append(f"{column}: {int(invalid.sum())} invalid value(s)")
+            else:
+                candidate[column] = values
+        if validation_errors:
+            st.error("Dataset validation failed. " + "; ".join(validation_errors) + ".")
+            return
+
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-        safe_name = Path(uploaded.name).name.replace(" ", "_")
-        output_path = UPLOAD_DIR / f"processed_{safe_name}"
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(uploaded.name).name).strip("._") or "inventory"
+        output_suffix = ".csv" if uploaded.name.lower().endswith(".csv") else ".xlsx"
+        output_path = UPLOAD_DIR / f"processed_{Path(safe_name).stem}_{uuid.uuid4().hex[:8]}{output_suffix}"
+        temporary_path = UPLOAD_DIR / f".{uuid.uuid4().hex}.tmp{output_suffix}"
         if output_path.suffix.lower() == ".csv":
-            upload_df.to_csv(output_path, index=False)
+            candidate.to_csv(temporary_path, index=False)
         else:
-            upload_df.to_excel(output_path, index=False)
+            candidate.to_excel(temporary_path, index=False)
+        temporary_path.replace(output_path)
         load_cleaned_data.clear()
         st.success(f"Dataset validated and activated: `{output_path.name}`.")
         st.rerun()
@@ -1339,6 +1669,9 @@ def render_topbar() -> None:
     with st.container(border=True):
         brand, search, notify, screen, profile = st.columns([1.05, 3.4, .42, .42, 1.0], vertical_alignment="center")
         brand.markdown('<div class="topbar-brand">SURIN ONE</div>', unsafe_allow_html=True)
+        brand.caption(f"Welcome, {st.session_state.get('username', 'User')}")
+        with brand:
+            render_live_clock()
         with search:
             with st.form("global_product_search", border=False):
                 query_col, button_col = st.columns([5, 1])
