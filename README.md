@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # SURIN ONE
 
 SURIN ONE is a Streamlit inventory analytics application for the Surin Automotive demonstration dataset. It includes data validation, preprocessing, exploratory analysis, dashboard reporting, inventory analysis, and product tracking.
@@ -17,3 +18,6 @@ Only the reviewed demo workbook may be considered for source control. Runtime st
 ## Security
 
 Do not commit `.streamlit/secrets.toml`, `.env` files, production credentials, private operational data, or generated uploads. See `SECURITY.md` for reporting guidance.
+=======
+# Surin-Automotive---AI-Inventory-Optimization-Management-System
+>>>>>>> 0748369afeb12d66f5395a214554cdc3b189063c
