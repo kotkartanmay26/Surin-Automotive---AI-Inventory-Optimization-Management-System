@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -18,11 +19,20 @@ TRACKING_STATUSES = [
     "Exchange",
 ]
 
+PRODUCTION_STAGES = [
+    "Cutting", "Rolling", "Bending", "Tacking", "Full Welding", "Dressing",
+    "PDI", "RFD", "Quality Inspection Hold", "Product Dispatch",
+]
+
 SOURCE_DATASET = Path("data") / "Surin_Automotive_DRL_Demo_Dataset_550_Rows.xlsx"
 
 PRODUCT_ID_CANDIDATES = [
     "Product_ID",
     "Product ID",
+    "Product_ID_No",
+    "Product Code",
+    "Unique_ID",
+    "Unique ID",
     "Unique_Product_ID",
     "Unique Product ID",
     "Item_ID",
@@ -35,10 +45,34 @@ PART_NUMBER_CANDIDATES = [
     "Part No",
     "PartNo",
     "Part",
+    "Part_Number/Code",
+    "Item_Code",
+    "Item Code",
 ]
 ORDER_ID_CANDIDATES = [
     "Order_ID", "Order ID", "Customer_Order_ID", "Customer Order ID",
     "Sales_Order_ID", "Sales Order ID", "Order_No", "Order No",
+    "Order_Reference", "Order Reference", "Order_Ref", "Order Ref",
+    "Order_Number", "Order Number", "PO_Number", "PO Number",
+]
+PRODUCT_NAME_CANDIDATES = ["Product_Name", "Product Name", "Item_Name", "Item Name", "Description"]
+COMPANY_CANDIDATES = ["Company_Name", "Company Name", "Customer", "Customer_Name", "Customer Name"]
+DISPATCH_DATE_CANDIDATES = ["Dispatch_Date", "Dispatch Date", "Date_Dispatched", "Date Dispatched"]
+EXPECTED_DELIVERY_CANDIDATES = ["Expected_Delivery_Date", "Expected Delivery Date", "ETA", "Estimated_Delivery_Date"]
+ACTUAL_DELIVERY_CANDIDATES = ["Actual_Delivery_Date", "Actual Delivery Date", "Delivered_Date", "Delivery_Date"]
+TRACKING_REFERENCE_CANDIDATES = ["Tracking_Reference", "Tracking Reference", "Tracking_No", "Tracking Number", "AWB", "Waybill"]
+TRACKING_STATUS_CANDIDATES = ["Tracking_Status", "Tracking Status", "Status", "Delivery_Status", "Delivery Status"]
+PRODUCTION_STAGE_CANDIDATES = ["Production_Stage", "Production Stage", "Current_Stage", "Current Stage", "Stage", "Current_Location"]
+
+TRACKING_FIELD_SPECS = [
+    ("Product ID", "Product_ID"),
+    ("Part Number", "Part_Number"),
+    ("Order ID / Reference", "Order_ID"),
+    ("Dispatch Date", "Dispatch_Date"),
+    ("Expected Delivery Date", "Expected_Delivery_Date"),
+    ("Actual Delivery Date", "Actual_Delivery_Date"),
+    ("Tracking Reference", "Tracking_Reference"),
+    ("Current Production Stage", "Production_Stage"),
 ]
 
 
@@ -65,6 +99,14 @@ def tracking_history_path(project_root: Path) -> Path:
     return project_root / "data" / "surin_one" / "product_status_history.csv"
 
 
+def tracking_metadata_path(project_root: Path) -> Path:
+    return project_root / "data" / "surin_one" / "product_tracking_records.csv"
+
+
+def tracking_metadata_columns() -> list[str]:
+    return ["Order_Line_ID", *(field_key for _, field_key in TRACKING_FIELD_SPECS), "Updated_At", "Updated_By"]
+
+
 @st.cache_data(show_spinner=False)
 def load_product_source(project_root: Path) -> pd.DataFrame:
     dataset_path = project_root / SOURCE_DATASET
@@ -81,19 +123,54 @@ def build_tracking_records(source_df: pd.DataFrame) -> tuple[pd.DataFrame, dict[
     product_id_col = find_column(list(records.columns), PRODUCT_ID_CANDIDATES)
     part_number_col = find_column(list(records.columns), PART_NUMBER_CANDIDATES)
     order_id_col = find_column(list(records.columns), ORDER_ID_CANDIDATES)
+    product_name_col = find_column(list(records.columns), PRODUCT_NAME_CANDIDATES)
+    company_col = find_column(list(records.columns), COMPANY_CANDIDATES)
+    dispatch_date_col = find_column(list(records.columns), DISPATCH_DATE_CANDIDATES)
+    expected_delivery_col = find_column(list(records.columns), EXPECTED_DELIVERY_CANDIDATES)
+    actual_delivery_col = find_column(list(records.columns), ACTUAL_DELIVERY_CANDIDATES)
+    tracking_reference_col = find_column(list(records.columns), TRACKING_REFERENCE_CANDIDATES)
+    tracking_status_col = find_column(list(records.columns), TRACKING_STATUS_CANDIDATES)
+    production_stage_col = find_column(list(records.columns), PRODUCTION_STAGE_CANDIDATES)
 
     records["Source_Row_Number"] = records.index + 1
     records["Order_Line_ID"] = records["Source_Row_Number"].map(lambda value: f"SURIN-LINE-{value:06d}")
-    records["Product_ID_Display"] = records[product_id_col].astype(str) if product_id_col else "Unavailable"
-    records["Part_Number_Display"] = records[part_number_col].astype(str) if part_number_col else "Unavailable"
-    records["Order_ID_Display"] = records[order_id_col].astype(str) if order_id_col else "Unavailable"
+    mapped_columns = {
+        "Tracking_Product_ID": product_id_col,
+        "Tracking_Part_Number": part_number_col,
+        "Tracking_Order_ID": order_id_col,
+        "Tracking_Dispatch_Date": dispatch_date_col,
+        "Tracking_Expected_Delivery_Date": expected_delivery_col,
+        "Tracking_Actual_Delivery_Date": actual_delivery_col,
+        "Tracking_Reference_Value": tracking_reference_col,
+        "Tracking_Status_Value": tracking_status_col,
+        "Tracking_Production_Stage": production_stage_col,
+    }
+    for canonical, source_column in mapped_columns.items():
+        records[canonical] = records[source_column] if source_column else ""
 
     return records, {
-        "product_id": product_id_col,
-        "part_number": part_number_col,
-        "order_id": order_id_col,
-        "product_name": "Product_Name" if "Product_Name" in records.columns else None,
-        "company": "Company_Name" if "Company_Name" in records.columns else None,
+        "product_id": "Tracking_Product_ID",
+        "part_number": "Tracking_Part_Number",
+        "order_id": "Tracking_Order_ID",
+        "product_name": product_name_col,
+        "company": company_col,
+        "dispatch_date": "Tracking_Dispatch_Date",
+        "expected_delivery_date": "Tracking_Expected_Delivery_Date",
+        "actual_delivery_date": "Tracking_Actual_Delivery_Date",
+        "tracking_reference": "Tracking_Reference_Value",
+        "tracking_status": "Tracking_Status_Value",
+        "production_stage": "Tracking_Production_Stage",
+        "source_columns": {
+            "product_id": product_id_col,
+            "part_number": part_number_col,
+            "order_id": order_id_col,
+            "dispatch_date": dispatch_date_col,
+            "expected_delivery_date": expected_delivery_col,
+            "actual_delivery_date": actual_delivery_col,
+            "tracking_reference": tracking_reference_col,
+            "tracking_status": tracking_status_col,
+            "production_stage": production_stage_col,
+        },
     }
 
 
@@ -106,6 +183,59 @@ def ensure_history_store(path: Path) -> None:
                 "Updated_At", "Event_Timestamp", "Updated_By", "Remarks",
             ]
         ).to_csv(path, index=False)
+
+
+def load_tracking_metadata(path: Path) -> pd.DataFrame:
+    columns = tracking_metadata_columns()
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(columns=columns).to_csv(path, index=False)
+    metadata = pd.read_csv(path, dtype=str).fillna("")
+    for column in columns:
+        if column not in metadata:
+            metadata[column] = ""
+    return metadata[columns].drop_duplicates("Order_Line_ID", keep="last")
+
+
+def merge_tracking_metadata(records: pd.DataFrame, metadata: pd.DataFrame) -> pd.DataFrame:
+    if records.empty or metadata.empty:
+        return records
+    values_by_id = metadata.set_index("Order_Line_ID").to_dict(orient="index")
+    for row_index, order_line_id in records["Order_Line_ID"].items():
+        saved = values_by_id.get(order_line_id, {})
+        for _, field_key in TRACKING_FIELD_SPECS:
+            value = str(saved.get(field_key, "") or "").strip()
+            if value:
+                canonical_column = {
+                    "Product_ID": "Tracking_Product_ID",
+                    "Part_Number": "Tracking_Part_Number",
+                    "Order_ID": "Tracking_Order_ID",
+                    "Dispatch_Date": "Tracking_Dispatch_Date",
+                    "Expected_Delivery_Date": "Tracking_Expected_Delivery_Date",
+                    "Actual_Delivery_Date": "Tracking_Actual_Delivery_Date",
+                    "Tracking_Reference": "Tracking_Reference_Value",
+                    "Production_Stage": "Tracking_Production_Stage",
+                }[field_key]
+                records.at[row_index, canonical_column] = value
+    return records
+
+
+def save_tracking_metadata(path: Path, order_line_id: str, values: dict[str, str], updated_by: str) -> None:
+    metadata = load_tracking_metadata(path)
+    product_id = str(values.get("Product_ID", "")).strip().casefold()
+    existing_ids = metadata.loc[metadata["Order_Line_ID"] != order_line_id, "Product_ID"].astype(str).str.strip().str.casefold()
+    if product_id and existing_ids.eq(product_id).any():
+        raise ValueError("That Product ID is already assigned to another source row.")
+    timestamp = datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(timespec="seconds")
+    row = {column: "" for column in tracking_metadata_columns()}
+    row.update({key: str(value).strip() for key, value in values.items() if key in row})
+    row.update({"Order_Line_ID": order_line_id, "Updated_At": timestamp, "Updated_By": updated_by})
+    metadata = metadata[metadata["Order_Line_ID"] != order_line_id]
+    metadata = pd.concat([metadata, pd.DataFrame([row])], ignore_index=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_name(f".{path.stem}.tmp{path.suffix}")
+    metadata.to_csv(temporary_path, index=False)
+    temporary_path.replace(path)
 
 
 def format_history_timestamp(value: object) -> str:
@@ -122,7 +252,7 @@ def format_history_timestamp(value: object) -> str:
 def load_history(path: Path) -> pd.DataFrame:
     ensure_history_store(path)
     history = pd.read_csv(path, dtype=str).fillna("")
-    for column in ("Created_At", "Updated_At", "Event_Timestamp", "Updated_By"):
+    for column in ("Order_Line_ID", "Previous_Status", "New_Status", "Created_At", "Updated_At", "Event_Timestamp", "Updated_By", "Remarks"):
         if column not in history.columns:
             history[column] = ""
     # Keep original timestamp text: legacy entries may be timezone-naive while
@@ -162,10 +292,10 @@ def save_status_update(
     combined.to_csv(path, index=False)
 
 
-def latest_status(history: pd.DataFrame, order_line_id: str) -> str:
+def latest_status(history: pd.DataFrame, order_line_id: str, fallback_status: object = "") -> str:
     rows = history[history["Order_Line_ID"] == order_line_id].copy()
     if rows.empty:
-        return "Not recorded"
+        return str(fallback_status).strip() if str(fallback_status).strip() else "Not recorded"
     rows = rows.sort_values("Updated_At", ascending=True, na_position="last")
     status = str(rows.iloc[-1]["New_Status"]).strip()
     return status if status else "Not recorded"
@@ -189,6 +319,11 @@ def search_records(records: pd.DataFrame, query: str, search_by: str, columns: d
         masks.append(records[columns["product_id"]].map(normalize_search).str.contains(query_norm, na=False, regex=False))
     if search_by in {"Any available field", "Part Number"} and columns.get("part_number"):
         masks.append(records[columns["part_number"]].map(normalize_search).str.contains(query_norm, na=False, regex=False))
+    if search_by == "Any available field":
+        for key in ("dispatch_date", "expected_delivery_date", "actual_delivery_date", "tracking_reference", "tracking_status", "production_stage"):
+            column = columns.get(key)
+            if column and column in records:
+                masks.append(records[column].map(normalize_search).str.contains(query_norm, na=False, regex=False))
 
     if not masks:
         return pd.DataFrame()
@@ -210,28 +345,37 @@ def display_value(row: pd.Series, column: Optional[str], unavailable: str = "Una
 
 
 def render_dataset_notice(columns: dict[str, Optional[str]]) -> None:
-    missing = []
-    if not columns.get("product_id"):
-        missing.append("Product ID")
-    if not columns.get("part_number"):
-        missing.append("Part Number")
-    missing.extend(["Order ID", "Dispatch Date", "Expected Delivery Date", "Actual Delivery Date", "Tracking Reference", "Tracking Status"])
-
+    labels = {
+        "product_id": "Product ID", "part_number": "Part Number", "order_id": "Order ID / Reference",
+        "dispatch_date": "Dispatch Date", "expected_delivery_date": "Expected Delivery Date",
+        "actual_delivery_date": "Actual Delivery Date", "tracking_reference": "Tracking Reference",
+        "tracking_status": "Tracking Status", "production_stage": "Production Stage",
+    }
+    missing = [label for key, label in labels.items() if not columns.get("source_columns", {}).get(key)]
     if missing:
-        st.info(
-            "The provided Excel dataset does not contain: "
-            + ", ".join(missing)
-            + ". Status tracking is therefore stored separately and the original Excel file is not changed."
+        st.caption(
+            "ⓘ Not present in the source workbook: " + ", ".join(missing)
+            + ". Add available details below; updates are stored separately and do not change the workbook."
         )
 
 
 def render_current_status(status: str, history_path: Path) -> None:
+    safe_status = html.escape(status)
+    status_colors = {
+        "Delivered": ("#dcfce7", "#166534", "#86efac"),
+        "Dispatched": ("#dbeafe", "#1d4ed8", "#93c5fd"),
+        "In Transit (OTR)": ("#cffafe", "#0e7490", "#67e8f9"),
+        "Pending": ("#fef3c7", "#92400e", "#fcd34d"),
+        "Return": ("#fee2e2", "#b91c1c", "#fca5a5"),
+        "Exchange": ("#f3e8ff", "#7e22ce", "#d8b4fe"),
+    }
+    background, foreground, border = status_colors.get(status, ("#f1f5f9", "#334155", "#cbd5e1"))
     st.markdown(
         f"""
-        <div class="metric-card">
-            <span>Current Tracking Status</span>
-            <strong>{status}</strong>
-            <small>Persistent history: {history_path}</small>
+        <div style="background:{background};border:1px solid {border};border-radius:12px;padding:1rem 1.1rem;box-shadow:0 5px 14px rgba(16,47,73,.08);">
+            <div style="color:{foreground};font-size:.82rem;font-weight:750;text-transform:uppercase;">Current Tracking Status</div>
+            <div style="color:{foreground};font-size:1.55rem;font-weight:800;margin-top:.3rem;">{safe_status}</div>
+            <div style="color:{foreground};font-size:.8rem;margin-top:.2rem;">Status updates are saved to product history.</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -241,19 +385,20 @@ def render_current_status(status: str, history_path: Path) -> None:
 def render_product_details(row: pd.Series, columns: dict[str, Optional[str]]) -> None:
     st.subheader("Product / Order Details")
     detail_rows = [
-        ("Order-Line ID", row.get("Order_Line_ID", "Unavailable")),
+        ("Source Row Key", row.get("Order_Line_ID", "Unavailable")),
         ("Product ID", display_value(row, columns.get("product_id"))),
         ("Part Number", display_value(row, columns.get("part_number"))),
-        ("Product Name", display_value(row, "Product_Name")),
-        ("Customer/Company", display_value(row, "Company_Name")),
+        ("Product Name", display_value(row, columns.get("product_name"))),
+        ("Customer/Company", display_value(row, columns.get("company"))),
         ("Order ID", display_value(row, columns.get("order_id"))),
-        ("Quantity", display_value(row, "Order_Qty_PCS")),
-        ("Order Type", display_value(row, "Order_Type")),
-        ("Priority", display_value(row, "Priority")),
-        ("Dispatch Date", "Unavailable in current dataset"),
-        ("Expected Delivery Date", "Unavailable in current dataset"),
-        ("Actual Delivery Date", "Unavailable in current dataset"),
-        ("Tracking Reference", "Unavailable in current dataset"),
+        ("Quantity", display_value(row, find_column(list(row.index), ["Order_Qty_PCS", "Order Quantity", "Quantity"]))),
+        ("Order Type", display_value(row, find_column(list(row.index), ["Order_Type", "Order Type"]))),
+        ("Priority", display_value(row, find_column(list(row.index), ["Priority"]))),
+        ("Current Production Stage", display_value(row, columns.get("production_stage"))),
+        ("Dispatch Date", display_value(row, columns.get("dispatch_date"))),
+        ("Expected Delivery Date", display_value(row, columns.get("expected_delivery_date"))),
+        ("Actual Delivery Date", display_value(row, columns.get("actual_delivery_date"))),
+        ("Tracking Reference", display_value(row, columns.get("tracking_reference"))),
         ("Source Excel Row", row.get("Source_Row_Number", "Unavailable")),
     ]
     details = pd.DataFrame(
@@ -263,8 +408,59 @@ def render_product_details(row: pd.Series, columns: dict[str, Optional[str]]) ->
     st.dataframe(details, width="stretch", hide_index=True, height=500)
 
 
-def render_status_update_form(history_path: Path, history: pd.DataFrame, order_line_id: str) -> None:
-    current_status = latest_status(history, order_line_id)
+def render_tracking_details_form(path: Path, row: pd.Series, columns: dict[str, Optional[str]]) -> None:
+    if not st.session_state.get("authenticated"):
+        st.error("Only authenticated users can update product tracking details.")
+        return
+
+    updated_by = st.session_state.get("username", "User")
+    field_to_column = {
+        "Product_ID": "product_id", "Part_Number": "part_number", "Order_ID": "order_id",
+        "Dispatch_Date": "dispatch_date", "Expected_Delivery_Date": "expected_delivery_date",
+        "Actual_Delivery_Date": "actual_delivery_date", "Tracking_Reference": "tracking_reference",
+        "Production_Stage": "production_stage",
+    }
+    st.subheader("Tracking & Dispatch Details")
+    st.caption("Fields missing from the workbook can be entered here. Changes are stored in the separate tracking database.")
+    with st.form(f"tracking_details_{row['Order_Line_ID']}"):
+        values: dict[str, str] = {}
+        input_columns = st.columns(2)
+        for index, (label, field_key) in enumerate(TRACKING_FIELD_SPECS):
+            canonical_column = columns.get(field_to_column[field_key])
+            current_value = display_value(row, canonical_column, "")
+            default = "" if current_value in {"Unavailable", "Unavailable in current dataset"} else str(current_value)
+            with input_columns[index % 2]:
+                if field_key == "Production_Stage":
+                    stage_options = ["Not recorded", *PRODUCTION_STAGES]
+                    if default and default not in stage_options:
+                        stage_options.append(default)
+                    stage_index = stage_options.index(default) if default in stage_options else 0
+                    values[field_key] = st.selectbox(label, stage_options, index=stage_index, key=f"tracking_field_{field_key}_{row['Order_Line_ID']}")
+                else:
+                    values[field_key] = st.text_input(label, value=default, key=f"tracking_field_{field_key}_{row['Order_Line_ID']}")
+        submitted = st.form_submit_button("Save Tracking Details", type="primary")
+    if submitted:
+        for field_key in ("Dispatch_Date", "Expected_Delivery_Date", "Actual_Delivery_Date"):
+            raw_value = values[field_key].strip()
+            if raw_value:
+                parsed = pd.to_datetime(raw_value, errors="coerce")
+                if pd.isna(parsed):
+                    st.error(f"{field_key.replace('_', ' ')} must be a valid date.")
+                    return
+                values[field_key] = parsed.strftime("%Y-%m-%d")
+        if values.get("Production_Stage") == "Not recorded":
+            values["Production_Stage"] = ""
+        try:
+            save_tracking_metadata(path, str(row["Order_Line_ID"]), values, str(updated_by))
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+        st.success("Tracking details saved. The source Excel workbook was not changed.")
+        st.rerun()
+
+
+def render_status_update_form(history_path: Path, history: pd.DataFrame, order_line_id: str, fallback_status: object = "") -> None:
+    current_status = latest_status(history, order_line_id, fallback_status)
     updated_by = st.session_state.get("username", "admin")
 
     st.subheader("Update Status")
@@ -346,6 +542,14 @@ def render_tracking_layout_styles() -> None:
                 color: var(--success);
                 font-size: 1.9rem;
             }
+            .tracking-page [data-testid="stForm"] {
+                background: #fff;
+                border: 1px solid #d8e3ea;
+                border-radius: 12px;
+                box-shadow: 0 5px 16px rgba(16,47,73,.06);
+                padding: 1rem;
+            }
+            .tracking-page-note { color:#526679; font-size:.9rem; }
         </style>
         """,
         unsafe_allow_html=True,
@@ -356,10 +560,7 @@ def render_product_tracking(project_root: Path, source_df: pd.DataFrame, render_
     render_header("Product Tracking", "Search product/order lines and maintain authorized status history.")
     render_tracking_layout_styles()
 
-    excel_df = load_product_source(project_root)
-    if excel_df.empty:
-        excel_df = source_df.copy()
-        st.warning("Original Excel file was not found. Product Tracking is using the cleaned dataset fallback.")
+    excel_df = source_df.copy() if not source_df.empty else load_product_source(project_root)
 
     if excel_df.empty:
         st.error("No dataset is available for Product Tracking.")
@@ -368,6 +569,9 @@ def render_product_tracking(project_root: Path, source_df: pd.DataFrame, render_
     records, columns = build_tracking_records(excel_df)
     history_path = tracking_history_path(project_root)
     history = load_history(history_path)
+    metadata_path = tracking_metadata_path(project_root)
+    metadata = load_tracking_metadata(metadata_path)
+    records = merge_tracking_metadata(records, metadata)
 
     if records["Order_Line_ID"].duplicated().any():
         st.error("Duplicate order-line identifiers detected. Product Tracking is paused until records are reviewed.")
@@ -375,13 +579,13 @@ def render_product_tracking(project_root: Path, source_df: pd.DataFrame, render_
 
     render_dataset_notice(columns)
 
-    search_options = ["Any available field", "Order ID", "Order-Line ID", "Product Name", "Customer/Company", "Product ID", "Part Number"]
+    search_options = ["Any available field", "Order-Line ID", "Product Name", "Customer/Company", "Product ID", "Part Number", "Order ID"]
     with st.form("product_tracking_search_form"):
         search_left, search_mid, search_button = st.columns([1.15, 2.35, 0.9], vertical_alignment="bottom")
         with search_left:
             search_by = st.selectbox("Search By", search_options)
         with search_mid:
-            query = st.text_input("Search", placeholder="Example: Counter Weight or SURIN-LINE-000417")
+            query = st.text_input("Search", placeholder="Example: Fuel Tank, a product ID, part number, or order reference")
         with search_button:
             submitted_search = st.form_submit_button("Search Product", type="primary")
 
@@ -396,22 +600,22 @@ def render_product_tracking(project_root: Path, source_df: pd.DataFrame, render_
     active_query = st.session_state.get("tracking_active_query", "")
     active_search_by = st.session_state.get("tracking_active_search_by", search_by)
 
-    if active_search_by == "Product ID" and not columns.get("product_id"):
-        st.warning("Product ID is not available in the provided Excel dataset.")
-        return
-    if active_search_by == "Part Number" and not columns.get("part_number"):
-        st.warning("Part Number is not available in the provided Excel dataset.")
-        return
-    if active_search_by == "Order ID" and not columns.get("order_id"):
-        st.warning("Order ID is not available in the provided Excel dataset.")
-        return
-
-    preview_columns = ["Order_Line_ID", "Date", "Company_Name", "Product_Name", "Order_Qty_PCS", "Order_Type", "Priority"]
-    preview_columns = [column for column in preview_columns if column in records.columns]
+    preview_columns = [
+        "Order_Line_ID",
+        find_column(list(records.columns), ["Date", "Order_Date", "Order Date"]),
+        columns.get("product_id"), columns.get("part_number"), columns.get("product_name"),
+        columns.get("order_id"), columns.get("company"), "Tracking_Production_Stage",
+        "Tracking_Status_Value", find_column(list(records.columns), ["Order_Qty_PCS", "Order Quantity", "Quantity"]),
+    ]
+    preview_columns = [
+        column for column in preview_columns
+        if column in records.columns
+        and (column == "Order_Line_ID" or records[column].map(normalize_search).ne("").any())
+    ]
 
     if not active_query:
         st.markdown(
-            '<p class="tracking-page-note">Enter a product name, customer/company, product ID, part number, or order-line ID, then click Search Product.</p>',
+            '<p class="tracking-page-note">Search by product name, customer/company, Product ID, Part Number, Order ID/Reference, or source row key. Identification fields are sourced from the active workbook or saved tracking details.</p>',
             unsafe_allow_html=True,
         )
         st.dataframe(records[preview_columns].head(20), width="stretch", height=320)
@@ -436,14 +640,16 @@ def render_product_tracking(project_root: Path, source_df: pd.DataFrame, render_
     with details_col:
         selected_id = st.selectbox("Select matching record", matches["Order_Line_ID"].tolist())
         selected_row = matches[matches["Order_Line_ID"] == selected_id].iloc[0]
-        current_status = latest_status(history, selected_id)
+        current_status = latest_status(history, selected_id, selected_row.get("Tracking_Status_Value", ""))
 
         render_current_status(current_status, history_path)
 
-        detail_tab, update_tab, history_tab = st.tabs(["Details", "Update Status", "History"])
+        detail_tab, update_tab, dispatch_tab, history_tab = st.tabs(["Details", "Update Status", "Tracking Details", "History"])
         with detail_tab:
             render_product_details(selected_row, columns)
         with update_tab:
-            render_status_update_form(history_path, history, selected_id)
+            render_status_update_form(history_path, history, selected_id, selected_row.get("Tracking_Status_Value", ""))
+        with dispatch_tab:
+            render_tracking_details_form(metadata_path, selected_row, columns)
         with history_tab:
             render_status_history(load_history(history_path), selected_id)

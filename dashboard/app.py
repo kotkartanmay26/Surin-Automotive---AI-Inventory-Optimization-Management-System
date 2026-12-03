@@ -23,6 +23,7 @@ except ModuleNotFoundError:
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEMO_DATASET = PROJECT_ROOT / "data" / "Surin_Automotive_DRL_Demo_Dataset_550_Rows.xlsx"
 CLEANED_DIR = PROJECT_ROOT / "results" / "cleaned_data"
 CHARTS_DIR = PROJECT_ROOT / "results" / "charts"
 UPLOAD_DIR = PROJECT_ROOT / "dashboard" / "uploads"
@@ -102,27 +103,49 @@ def inject_styles() -> None:
             .metric-card small { color: #607283; font-size: 0.84rem; }
             div[class*="st-key-kpi_card_"] [data-testid="stButton"] button {
                 align-items: flex-start;
-                background: linear-gradient(145deg, #ffffff, #f8fbfd);
-                border: 1px solid #d7e3ec;
-                border-left: 4px solid #1f7ab8;
+                background: #2563eb;
+                border: 1px solid #1d4ed8;
                 border-radius: 12px;
-                box-shadow: 0 5px 16px rgba(16, 47, 73, 0.06);
-                color: #102f49;
+                box-shadow: 0 7px 18px rgba(16, 47, 73, 0.14);
+                color: #ffffff;
                 display: flex;
                 height: 154px;
                 justify-content: center;
                 padding: 1rem 1.1rem;
                 text-align: left;
-                transition: box-shadow .15s ease, transform .15s ease, border-color .15s ease;
+                transition: box-shadow .18s ease, transform .18s ease, filter .18s ease;
                 white-space: pre-line;
             }
             div[class*="st-key-kpi_card_"] [data-testid="stButton"] button:hover {
-                border-color: #1f7ab8;
-                box-shadow: 0 10px 24px rgba(16, 47, 73, 0.13);
-                color: #102f49;
+                box-shadow: 0 13px 26px rgba(16, 47, 73, 0.2);
+                color: #ffffff;
+                filter: brightness(1.08);
                 transform: translateY(-2px);
             }
-            div[class*="st-key-kpi_card_"] [data-testid="stButton"] button p { line-height: 1.35; }
+            div[class*="st-key-kpi_card_"] [data-testid="stButton"] button p,
+            div[class*="st-key-kpi_card_"] [data-testid="stButton"] button strong,
+            div[class*="st-key-kpi_card_"] [data-testid="stButton"] button span {
+                color: #ffffff !important;
+                line-height: 1.4;
+            }
+            div[class*="st-key-kpi_card_"] [data-testid="stButton"] button h1,
+            div[class*="st-key-kpi_card_"] [data-testid="stButton"] button h2,
+            div[class*="st-key-kpi_card_"] [data-testid="stButton"] button h3 {
+                color: #ffffff !important;
+                font-size: 1.65rem !important;
+                font-weight: 850 !important;
+                line-height: 1.1 !important;
+                margin: .15rem 0 !important;
+            }
+            div[class*="st-key-kpi_card_total_products"] [data-testid="stButton"] button { background:#2563eb; border-color:#1d4ed8; }
+            div[class*="st-key-kpi_card_total_orders"] [data-testid="stButton"] button { background:#7c3aed; border-color:#6d28d9; }
+            div[class*="st-key-kpi_card_total_demand"] [data-testid="stButton"] button { background:#0891b2; border-color:#0e7490; }
+            div[class*="st-key-kpi_card_current_inventory"] [data-testid="stButton"] button { background:#15803d; border-color:#166534; }
+            div[class*="st-key-kpi_card_average_lead_time"] [data-testid="stButton"] button { background:#c2410c; border-color:#9a3412; }
+            div[class*="st-key-kpi_card_average_safety_stock"] [data-testid="stButton"] button { background:#0f766e; border-color:#115e59; }
+            div[class*="st-key-kpi_card_stockout_rate"] [data-testid="stButton"] button { background:#b91c1c; border-color:#991b1b; }
+            div[class*="st-key-kpi_card_service_level"] [data-testid="stButton"] button { background:#047857; border-color:#065f46; }
+            div[class*="st-key-kpi_card_total_cost"] [data-testid="stButton"] button { background:#12324a; border-color:#0b2236; }
             .dashboard-empty {
                 background: #ffffff;
                 border: 1px solid #d8e3ea;
@@ -691,7 +714,9 @@ def render_live_clock() -> None:
 @st.cache_data(show_spinner=False)
 def load_cleaned_data() -> pd.DataFrame:
     uploaded_files = sorted(UPLOAD_DIR.glob("processed_*"), key=lambda path: path.stat().st_mtime, reverse=True) if UPLOAD_DIR.exists() else []
-    dataset_path = uploaded_files[0] if uploaded_files else (CLEANED_CSV if CLEANED_CSV.exists() else None)
+    dataset_path = uploaded_files[0] if uploaded_files else (
+        CLEANED_CSV if CLEANED_CSV.exists() else (DEMO_DATASET if DEMO_DATASET.exists() else None)
+    )
     if dataset_path is None:
         return pd.DataFrame()
 
@@ -1035,7 +1060,7 @@ def render_login() -> None:
 
             if not configured_username or not configured_password:
                 st.error("Login is not configured. Add local Streamlit secrets or environment variables.")
-            elif username == configured_username and password == configured_password:
+            elif username.strip() == configured_username.strip() and password == configured_password:
                 st.session_state["authenticated"] = True
                 st.session_state["username"] = username
                 st.rerun()
